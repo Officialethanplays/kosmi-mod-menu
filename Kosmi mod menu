@@ -1,0 +1,2557 @@
+(() => {
+
+ const PANEL_ID = "kosmi-oep-soundboard";
+
+ const SETTINGS_KEY = "KOSMI_OEP_SETTINGS";
+
+
+
+ if (document.getElementById(PANEL_ID)) {
+
+  alert("KOSMI OEP MOD MENU is already open.");
+
+  return;
+
+ }
+
+
+
+ let settings = {};
+
+ try {
+
+  settings = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+
+ } catch {}
+
+
+
+ let audioContext, micStream, micSource, analyser;
+
+ let gateGain, compressor, micGain, masterGain, destination;
+
+ let originalTrack, activeSender, gateTimer;
+
+ let youtubeCaptureStream = null, youtubeSource = null;
+
+ let enabled = false, busy = false, minimized = false;
+
+ let activeSounds = [], activeMedia = [];
+
+ let chatBotRunning = false, chatBotTimer = null;
+
+ let chatQueue = [], chatSent = 0;
+
+
+
+ const customSounds = Array.isArray(settings.customSounds)
+
+  ? settings.customSounds : [];
+
+
+
+ // =========================================================
+
+ // OEP PEER CONNECTION MONITOR
+
+ // =========================================================
+
+
+
+ function installPeerMonitor() {
+
+  const proto = window.RTCPeerConnection?.prototype;
+
+
+
+  if (!proto || typeof proto.addTransceiver !== "function") {
+
+   console.warn("[OEP] RTCPeerConnection monitor unavailable.");
+
+   return false;
+
+  }
+
+
+
+  if (typeof window.OEP_TransceiverRestore === "function") {
+
+   try {
+
+    window.OEP_TransceiverRestore();
+
+   } catch {}
+
+  }
+
+
+
+  const original = proto.addTransceiver;
+
+  window.__OEP_PCs = [];
+
+
+
+  function monitoredAddTransceiver(...args) {
+
+   if (!window.__OEP_PCs.includes(this)) {
+
+    window.__OEP_PCs.push(this);
+
+    console.log("[OEP] Peer connection detected:", this);
+
+   }
+
+
+
+   return original.apply(this, args);
+
+  }
+
+
+
+  proto.addTransceiver = monitoredAddTransceiver;
+
+
+
+  const restore = () => {
+
+   if (proto.addTransceiver === monitoredAddTransceiver) {
+
+    proto.addTransceiver = original;
+
+   }
+
+
+
+   if (window.OEP_TransceiverRestore === restore) {
+
+    delete window.OEP_TransceiverRestore;
+
+   }
+
+
+
+   console.log("[OEP] Connection monitor restored.");
+
+  };
+
+
+
+  window.OEP_TransceiverRestore = restore;
+
+
+
+  console.log("[OEP] Peer connection monitor installed.");
+
+  return true;
+
+ }
+
+
+
+ const peerMonitorInstalled = installPeerMonitor();
+
+
+
+ const library = {
+
+  Alerts: [
+
+   { name: "Beep", frequency: 880, duration: .2 },
+
+   { name: "Double Beep", frequency: 660, duration: .15, repeat: 2 },
+
+   { name: "Notification", frequency: 1000, endFrequency: 600, duration: .35 },
+
+   { name: "Warning", frequency: 440, endFrequency: 220, duration: .5 },
+
+   { name: "Success", frequency: 523, endFrequency: 880, duration: .35 }
+
+  ],
+
+ };
+
+
+
+ const panel = document.createElement("div");
+
+ panel.id = PANEL_ID;
+
+
+
+ panel.innerHTML = `
+
+  <style>
+
+   #${PANEL_ID}{
+
+    position:fixed;top:70px;left:70px;width:440px;max-height:85vh;
+
+    overflow-y:auto;z-index:2147483647;background:#171923;color:#f4f4f5;
+
+    border:1px solid #555;border-radius:12px;box-shadow:0 10px 40px #000a;
+
+    font:14px Arial,sans-serif
+
+   }
+
+   #${PANEL_ID} *{box-sizing:border-box}
+
+   #${PANEL_ID} .header{
+
+    display:flex;align-items:center;justify-content:space-between;
+
+    padding:14px;background:#25283a;cursor:move;user-select:none;
+
+    position:sticky;top:0;z-index:2
+
+   }
+
+   #${PANEL_ID} .header strong{font-size:19px}
+
+   #${PANEL_ID} button,#${PANEL_ID} select,
+
+   #${PANEL_ID} input,#${PANEL_ID} textarea{
+
+    font:inherit;border-radius:6px;border:1px solid #555;
+
+    padding:9px;background:#292d3e;color:white
+
+   }
+
+   #${PANEL_ID} button{cursor:pointer}
+
+   #${PANEL_ID} button:hover{background:#414760}
+
+   #${PANEL_ID} button:disabled{opacity:.5;cursor:not-allowed}
+
+   #${PANEL_ID} .header button{padding:5px 10px}
+
+   #${PANEL_ID} .content{padding:13px}
+
+   #${PANEL_ID} .section{
+
+    background:#222637;border-radius:8px;padding:12px;margin-bottom:12px
+
+   }
+
+   #${PANEL_ID} h3{margin:0 0 10px;font-size:15px}
+
+   #${PANEL_ID} .row{display:flex;gap:8px;align-items:center;margin:8px 0}
+
+   #${PANEL_ID} .row>*{min-width:0;flex:1}
+
+   #${PANEL_ID} .sound-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+
+   #${PANEL_ID} .sound-grid button{text-align:left}
+
+   #${PANEL_ID} label{display:block;margin:9px 0}
+
+   #${PANEL_ID} input[type=range]{width:100%;padding:0}
+
+   #${PANEL_ID} input[type=checkbox]{width:auto}
+
+   #${PANEL_ID} input[type=text],
+
+   #${PANEL_ID} input[type=number],
+
+   #${PANEL_ID} textarea,
+
+   #${PANEL_ID} select{width:100%}
+
+   #${PANEL_ID} textarea{resize:vertical;min-height:65px}
+
+   #${PANEL_ID} .primary{background:#7138b5;border-color:#9258d0}
+
+   #${PANEL_ID} .danger{background:#8e3030}
+
+   #${PANEL_ID} .status{
+
+    color:#b8c4d8;font-size:12px;margin-top:8px;overflow-wrap:anywhere
+
+   }
+
+   #${PANEL_ID} .muted{color:#a5a9b8;font-size:12px}
+
+   #${PANEL_ID} .full{width:100%}
+
+   #${PANEL_ID} .youtube-channel{
+
+    display:block;width:100%;text-align:center;text-decoration:none;
+
+    font:inherit;font-weight:bold;border-radius:6px;border:1px solid #c4302b;
+
+    padding:10px;background:#b91c1c;color:white;margin-bottom:12px
+
+   }
+
+   #${PANEL_ID} .youtube-channel:hover{background:#dc2626}
+
+  </style>
+
+
+
+  <div class="header" id="koe-drag">
+
+   <strong>KOSMI OEP MOD MENU</strong>
+
+   <div class="row" style="margin:0;flex:0 0 auto">
+
+    <button id="koe-minimize">−</button>
+
+    <button id="koe-close">×</button>
+
+   </div>
+
+  </div>
+
+
+
+  <div class="content" id="koe-content">
+
+   <a class="youtube-channel"
+
+     href="https://www.youtube.com/@officialEthanplays"
+
+     target="_blank" rel="noopener noreferrer">MY YOUTUBE</a>
+
+
+
+   <div class="section">
+
+    <h3>Microphone Mixer</h3>
+
+    <button class="primary full" id="koe-enable">ENABLE MIXER</button>
+
+    <div class="status" id="koe-status">
+
+     ${peerMonitorInstalled
+
+      ? "Connection monitor installed. Mixer is disabled."
+
+      : "Connection monitor unavailable. Mixer is disabled."}
+
+    </div>
+
+    <p class="muted">
+
+     If no microphone sender is detected, toggle your Kosmi microphone
+
+     off and on, then try enabling the mixer again.
+
+    </p>
+
+   </div>
+
+
+
+   <div class="section">
+
+    <h3>YouTube Audio Sharing</h3>
+
+    <label>YouTube URL
+
+     <input id="koe-youtube-url" type="text" placeholder="Paste a YouTube link here">
+
+    </label>
+
+    <button class="primary full" id="koe-youtube-open">OPEN YOUTUBE IN NEW TAB</button>
+
+    <button class="full" id="koe-youtube-connect" style="margin-top:8px">
+
+     CONNECT YOUTUBE TAB AUDIO
+
+    </button>
+
+    <button class="danger full" id="koe-youtube-disconnect" style="margin-top:8px">
+
+     DISCONNECT YOUTUBE AUDIO
+
+    </button>
+
+    <div class="status" id="koe-youtube-status">
+
+     YouTube audio is not connected.
+
+    </div>
+
+    <p class="muted">
+
+     Open YouTube in another tab. Then click Connect and choose
+
+     that YouTube tab in Chrome's sharing window. Make sure
+
+     Share tab audio is enabled.
+
+    </p>
+
+   </div>
+
+
+
+   <div class="section">
+
+    <h3>Soundboard</h3>
+
+    <select id="koe-category">
+
+     <option>Alerts</option><option>Custom</option>
+
+    </select>
+
+    <div class="sound-grid" id="koe-sounds" style="margin-top:10px"></div>
+
+   </div>
+
+
+
+   <div class="section">
+
+    <h3>Custom Sound Creator</h3>
+
+    <label>Sound name
+
+     <input id="koe-name" type="text" placeholder="My sound">
+
+    </label>
+
+    <label>Category
+
+     <select id="koe-custom-category">
+
+      <option>Custom</option><option>Alerts</option>
+
+     </select>
+
+    </label>
+
+    <label>Online Audio URL
+
+     <input id="koe-url" type="text" placeholder="https://example.com/audio.mp3">
+
+    </label>
+
+    <p class="muted">Use a direct MP3, WAV, or OGG file URL.</p>
+
+    <hr style="border-color:#414454">
+
+    <h3>Tone Settings</h3>
+
+    <label>Start frequency (Hz)
+
+     <input id="koe-frequency" type="number" value="440" min="20" max="20000">
+
+    </label>
+
+    <label>End frequency (Hz)
+
+     <input id="koe-end-frequency" type="number" value="440" min="20" max="20000">
+
+    </label>
+
+    <label>Duration (seconds)
+
+     <input id="koe-duration" type="number" value="0.5" min="0.05" max="10" step="0.05">
+
+    </label>
+
+    <label>Waveform
+
+     <select id="koe-waveform">
+
+      <option value="sine">Sine</option>
+
+      <option value="square">Square</option>
+
+      <option value="sawtooth">Sawtooth</option>
+
+      <option value="triangle">Triangle</option>
+
+     </select>
+
+    </label>
+
+    <button class="primary full" id="koe-add">ADD CUSTOM SOUND</button>
+
+   </div>
+
+
+
+   <div class="section">
+
+    <h3>Online Audio Controls</h3>
+
+    <div class="row">
+
+     <button id="koe-pause">PAUSE AUDIO</button>
+
+     <button id="koe-resume">RESUME AUDIO</button>
+
+    </div>
+
+    <button class="danger full" id="koe-stop">STOP ALL SOUNDS</button>
+
+   </div>
+
+
+
+   <div class="section">
+
+    <h3>Chat Mods</h3>
+
+    <textarea id="koe-chat-message" placeholder="Write your chat message..."></textarea>
+
+    <div class="row">
+
+     <button class="primary" id="koe-chat-preview">PREVIEW</button>
+
+     <button id="koe-chat-fill">PUT IN CHAT</button>
+
+    </div>
+
+    <div class="status" id="koe-chat-status">
+
+     Ready. Messages are sent very fast
+
+    </div>
+
+    <div id="koe-chat-preview-box"
+
+     style="display:none;background:#171923;padding:10px;border-radius:6px;margin-top:8px;overflow-wrap:anywhere">
+
+    </div>
+
+   </div>
+
+
+
+   <div class="section">
+
+    <h3>Text-to-Speech</h3>
+
+    <textarea id="koe-tts" placeholder="Type something to say..."></textarea>
+
+    <button class="full" id="koe-speak">SPEAK ON THIS COMPUTER</button>
+
+    <p class="muted">Text-to-speech plays locally on your computer.</p>
+
+   </div>
+
+
+
+   <div class="section">
+
+    <h3>Audio Controls</h3>
+
+    <label>Master Volume: <span id="koe-master-label">100%</span>
+
+     <input id="koe-master" type="range" min="0" max="100" value="100">
+
+    </label>
+
+    <label>Microphone Volume: <span id="koe-mic-label">100%</span>
+
+     <input id="koe-mic" type="range" min="0" max="200" value="100">
+
+    </label>
+
+    <label><input id="koe-clean" type="checkbox" checked> Clean Mic</label>
+
+    <label>Noise Gate Sensitivity: <span id="koe-gate-label">5</span>
+
+     <input id="koe-gate" type="range" min="0" max="30" value="5">
+
+    </label>
+
+   </div>
+
+
+
+   <div class="section">
+
+    <button class="full" id="koe-save">SAVE SETTINGS</button>
+
+    <button class="danger full" id="koe-restore" style="margin-top:8px">
+
+     RESTORE ORIGINAL MIC
+
+    </button>
+
+   </div>
+
+
+
+   <p class="muted" style="text-align:center">KOSMI OEP MOD MENU</p>
+
+  </div>
+
+ `;
+
+
+
+ document.body.appendChild(panel);
+
+ const $ = id => panel.querySelector("#koe-" + id);
+
+
+
+ function setStatus(message) {
+
+  $("status").textContent = message;
+
+ }
+
+
+
+ function setYouTubeStatus(message) {
+
+  $("youtube-status").textContent = message;
+
+ }
+
+
+
+ function saveSettings() {
+
+  settings = {
+
+   customSounds,
+
+   master: $("master").value,
+
+   mic: $("mic").value,
+
+   clean: $("clean").checked,
+
+   gate: $("gate").value
+
+  };
+
+
+
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+
+  setStatus("Settings saved.");
+
+ }
+
+ // =========================================================
+
+ // FIND THE ACTIVE MICROPHONE SENDER
+
+ // =========================================================
+
+
+
+ function findAudioSender() {
+
+  const connections = window.__OEP_PCs;
+
+
+
+  if (!Array.isArray(connections) || !connections.length) {
+
+   throw new Error(
+
+    "No peer connections detected. Toggle your Kosmi microphone off and on, then try again."
+
+   );
+
+  }
+
+
+
+  const matches = [];
+
+
+
+  for (const pc of connections) {
+
+   if (!pc || typeof pc.getSenders !== "function") continue;
+
+   if (pc.connectionState !== "connected") continue;
+
+
+
+   for (const sender of pc.getSenders()) {
+
+    if (
+
+     sender.track &&
+
+     sender.track.kind === "audio" &&
+
+     sender.track.readyState === "live"
+
+    ) {
+
+     matches.push(sender);
+
+    }
+
+   }
+
+  }
+
+
+
+  if (matches.length !== 1) {
+
+   throw new Error(
+
+    matches.length === 0
+
+     ? "No active microphone sender was found. Toggle your Kosmi microphone off and on, then retry."
+
+     : "More than one active audio sender was found. The mixer needs exactly one."
+
+   );
+
+  }
+
+
+
+  return matches[0];
+
+ }
+
+
+
+ async function initializeMixer() {
+
+  if (busy || enabled) return;
+
+  busy = true;
+
+
+
+  try {
+
+   const sender = findAudioSender();
+
+   originalTrack = sender.track;
+
+   activeSender = sender;
+
+
+
+   micStream = await navigator.mediaDevices.getUserMedia({
+
+    audio: {
+
+     echoCancellation: true,
+
+     noiseSuppression: true,
+
+     autoGainControl: true
+
+    }
+
+   });
+
+
+
+   audioContext = new AudioContext();
+
+   micSource = audioContext.createMediaStreamSource(micStream);
+
+   analyser = audioContext.createAnalyser();
+
+   analyser.fftSize = 512;
+
+
+
+   gateGain = audioContext.createGain();
+
+   compressor = audioContext.createDynamicsCompressor();
+
+   micGain = audioContext.createGain();
+
+   masterGain = audioContext.createGain();
+
+   destination = audioContext.createMediaStreamDestination();
+
+
+
+   compressor.threshold.value = -24;
+
+   compressor.knee.value = 30;
+
+   compressor.ratio.value = 4;
+
+   compressor.attack.value = 0.003;
+
+   compressor.release.value = 0.25;
+
+
+
+   micSource.connect(analyser);
+
+   analyser.connect(gateGain);
+
+   gateGain.connect(compressor);
+
+   compressor.connect(micGain);
+
+   micGain.connect(masterGain);
+
+   masterGain.connect(destination);
+
+
+
+   masterGain.gain.value = Number($("master").value) / 100;
+
+   micGain.gain.value = Number($("mic").value) / 100;
+
+
+
+   await audioContext.resume();
+
+
+
+   await sender.replaceTrack(destination.stream.getAudioTracks()[0]);
+
+
+
+   enabled = true;
+
+   $("enable").textContent = "MIXER ENABLED";
+
+   setStatus("Mixer enabled. Microphone audio is routed through the mixer.");
+
+
+
+   startNoiseGate();
+
+
+
+  } catch (error) {
+
+   if (micStream) {
+
+    micStream.getTracks().forEach(track => track.stop());
+
+   }
+
+
+
+   micStream = null;
+
+   enabled = false;
+
+   activeSender = null;
+
+   originalTrack = null;
+
+
+
+   setStatus("Error: " + error.message);
+
+   console.error("KOSMI OEP:", error);
+
+
+
+  } finally {
+
+   busy = false;
+
+  }
+
+ }
+
+
+
+ function startNoiseGate() {
+
+  clearInterval(gateTimer);
+
+
+
+  gateTimer = setInterval(() => {
+
+   if (!enabled || !analyser || !gateGain || !audioContext) return;
+
+
+
+   const data = new Uint8Array(analyser.fftSize);
+
+   analyser.getByteTimeDomainData(data);
+
+
+
+   let sum = 0;
+
+
+
+   for (const value of data) {
+
+    const normalized = (value - 128) / 128;
+
+    sum += normalized * normalized;
+
+   }
+
+
+
+   const rms = Math.sqrt(sum / data.length);
+
+   const threshold = Number($("gate").value) / 1000;
+
+   const target = !$("clean").checked || rms > threshold ? 1 : 0;
+
+
+
+   gateGain.gain.setTargetAtTime(
+
+    target,
+
+    audioContext.currentTime,
+
+    0.025
+
+   );
+
+  }, 30);
+
+ }
+
+
+
+ // =========================================================
+
+ // YOUTUBE AUDIO SHARING
+
+ // =========================================================
+
+
+
+ async function connectYouTubeAudio() {
+
+  if (!enabled || !audioContext || !masterGain) {
+
+   setYouTubeStatus("Enable the microphone mixer first.");
+
+   return;
+
+  }
+
+
+
+  if (!navigator.mediaDevices.getDisplayMedia) {
+
+   setYouTubeStatus("Tab audio capture is not supported by this browser.");
+
+   return;
+
+  }
+
+
+
+  if (youtubeCaptureStream) {
+
+   setYouTubeStatus("YouTube audio is already connected.");
+
+   return;
+
+  }
+
+
+
+  try {
+
+   setYouTubeStatus(
+
+    "Choose the YouTube tab and enable Share tab audio."
+
+   );
+
+
+
+   const stream = await navigator.mediaDevices.getDisplayMedia({
+
+    video: true,
+
+    audio: true
+
+   });
+
+
+
+   const audioTracks = stream.getAudioTracks();
+
+
+
+   if (!audioTracks.length) {
+
+    stream.getTracks().forEach(track => track.stop());
+
+    setYouTubeStatus(
+
+     "No tab audio received. Try again and enable Share tab audio."
+
+    );
+
+    return;
+
+   }
+
+
+
+   youtubeCaptureStream = stream;
+
+   youtubeSource = audioContext.createMediaStreamSource(stream);
+
+   youtubeSource.connect(masterGain);
+
+
+
+   stream.getTracks().forEach(track => {
+
+    track.addEventListener("ended", () => {
+
+     if (youtubeCaptureStream === stream) {
+
+      disconnectYouTubeAudio();
+
+      setYouTubeStatus("YouTube tab sharing ended.");
+
+     }
+
+    });
+
+   });
+
+
+
+   setYouTubeStatus(
+
+    "YouTube tab audio connected! Other people should hear it."
+
+   );
+
+
+
+  } catch (error) {
+
+   setYouTubeStatus("Could not connect tab audio: " + error.message);
+
+  }
+
+ }
+
+
+
+ function disconnectYouTubeAudio() {
+
+  if (youtubeSource) {
+
+   try {
+
+    youtubeSource.disconnect();
+
+   } catch {}
+
+   youtubeSource = null;
+
+  }
+
+
+
+  if (youtubeCaptureStream) {
+
+   youtubeCaptureStream.getTracks().forEach(track => {
+
+    try {
+
+     track.stop();
+
+    } catch {}
+
+   });
+
+   youtubeCaptureStream = null;
+
+  }
+
+
+
+  setYouTubeStatus("YouTube audio disconnected.");
+
+ }
+
+
+
+ function openYouTube() {
+
+  const input = $("youtube-url").value.trim();
+
+
+
+  if (!input) {
+
+   setYouTubeStatus("Paste a YouTube URL first.");
+
+   return;
+
+  }
+
+
+
+  let url;
+
+
+
+  try {
+
+   url = new URL(input);
+
+  } catch {
+
+   setYouTubeStatus("That URL is not valid.");
+
+   return;
+
+  }
+
+
+
+  const host = url.hostname.toLowerCase();
+
+  const validHost = host === "youtube.com" ||
+
+   host.endsWith(".youtube.com") || host === "youtu.be";
+
+
+
+  if (!validHost) {
+
+   setYouTubeStatus("Please enter a YouTube link.");
+
+   return;
+
+  }
+
+
+
+  window.open(url.href, "_blank", "noopener,noreferrer");
+
+
+
+  setYouTubeStatus(
+
+   "YouTube opened. Play the video, then connect its tab audio here."
+
+  );
+
+ }
+
+
+
+ // =========================================================
+
+ // RESTORE MICROPHONE
+
+ // =========================================================
+
+
+
+ async function restoreMic() {
+
+  if (busy) return;
+
+  busy = true;
+
+
+
+  try {
+
+   clearInterval(gateTimer);
+
+   stopAllSounds();
+
+
+
+   if (activeSender && originalTrack) {
+
+    await activeSender.replaceTrack(originalTrack);
+
+   }
+
+
+
+   if (micStream) {
+
+    micStream.getTracks().forEach(track => track.stop());
+
+   }
+
+
+
+   if (audioContext && audioContext.state !== "closed") {
+
+    await audioContext.close();
+
+   }
+
+
+
+   enabled = false;
+
+   micStream = null;
+
+   audioContext = null;
+
+   micSource = null;
+
+   analyser = null;
+
+   gateGain = null;
+
+   compressor = null;
+
+   micGain = null;
+
+   masterGain = null;
+
+   destination = null;
+
+   activeSender = null;
+
+   originalTrack = null;
+
+
+
+   $("enable").textContent = "ENABLE MIXER";
+
+   setStatus("Original microphone restored.");
+
+
+
+   console.log("KOSMI OEP: Original microphone restored.");
+
+
+
+  } catch (error) {
+
+   setStatus("Restore error: " + error.message);
+
+   console.error(error);
+
+
+
+  } finally {
+
+   busy = false;
+
+  }
+
+ }
+
+
+
+ // =========================================================
+
+ // UPDATED SOUNDBOARD TONE PLAYER
+
+ // =========================================================
+
+
+
+ async function playTone(sound) {
+
+  if (!enabled || !audioContext || !masterGain || !destination) {
+
+   setStatus("Enable the mixer before playing sounds.");
+
+   return;
+
+  }
+
+
+
+  try {
+
+   if (audioContext.state !== "running") {
+
+    await audioContext.resume();
+
+   }
+
+
+
+   if (audioContext.state !== "running") {
+
+    throw new Error("AudioContext is not running.");
+
+   }
+
+
+
+   const now = audioContext.currentTime;
+
+   const duration = Math.max(0.05, Number(sound.duration) || 0.3);
+
+   const startFrequency = Math.max(20, Number(sound.frequency) || 440);
+
+   const endFrequency = Math.max(
+
+    20,
+
+    Number(sound.endFrequency ?? startFrequency)
+
+   );
+
+
+
+   const oscillator = audioContext.createOscillator();
+
+   const gain = audioContext.createGain();
+
+
+
+   oscillator.type = sound.type || "sine";
+
+   oscillator.frequency.setValueAtTime(startFrequency, now);
+
+
+
+   oscillator.frequency.exponentialRampToValueAtTime(
+
+    endFrequency,
+
+    now + duration
+
+   );
+
+
+
+   gain.gain.setValueAtTime(0.0001, now);
+
+
+
+   gain.gain.exponentialRampToValueAtTime(
+
+    0.7,
+
+    now + 0.015
+
+   );
+
+
+
+   gain.gain.exponentialRampToValueAtTime(
+
+    0.0001,
+
+    now + duration
+
+   );
+
+
+
+   oscillator.connect(gain);
+
+   gain.connect(masterGain);
+
+
+
+   oscillator.start(now);
+
+   oscillator.stop(now + duration + 0.03);
+
+
+
+   activeSounds.push({ oscillator, gain });
+
+
+
+   oscillator.onended = () => {
+
+    try {
+
+     oscillator.disconnect();
+
+     gain.disconnect();
+
+    } catch {}
+
+
+
+    activeSounds = activeSounds.filter(
+
+     item => item.oscillator !== oscillator
+
+    );
+
+   };
+
+
+
+   if (sound.repeat && sound.repeat > 1) {
+
+    for (let i = 1; i < Math.min(sound.repeat, 5); i++) {
+
+     setTimeout(() => {
+
+      if (enabled) {
+
+       playTone({ ...sound, repeat: 1 });
+
+      }
+
+     }, duration * 1000 * i + 100);
+
+    }
+
+   }
+
+
+
+   setStatus("Sound sent to the mixer.");
+
+
+
+  } catch (error) {
+
+   setStatus("Sound playback error: " + error.message);
+
+   console.error("[OEP Soundboard]", error);
+
+  }
+
+ }
+
+ // =========================================================
+
+ // ONLINE AUDIO
+
+ // =========================================================
+
+
+
+ function playOnlineAudio(url) {
+
+  if (!enabled || !audioContext || !masterGain) {
+
+   setStatus("Enable the mixer before playing online audio.");
+
+   return;
+
+  }
+
+
+
+  if (!/^https?:\/\//i.test(url)) {
+
+   setStatus("Please enter a valid HTTP or HTTPS audio URL.");
+
+   return;
+
+  }
+
+
+
+  const media = new Audio();
+
+  media.crossOrigin = "anonymous";
+
+  media.src = url;
+
+  media.preload = "auto";
+
+
+
+  let source;
+
+
+
+  try {
+
+   source = audioContext.createMediaElementSource(media);
+
+   source.connect(masterGain);
+
+  } catch (error) {
+
+   setStatus("Could not connect this audio file: " + error.message);
+
+   return;
+
+  }
+
+
+
+  const entry = { media, source };
+
+  activeMedia.push(entry);
+
+
+
+  media.onended = () => cleanupMedia(entry);
+
+
+
+  media.onerror = () => {
+
+   setStatus("Audio could not be loaded. Check the URL and CORS permissions.");
+
+   cleanupMedia(entry);
+
+  };
+
+
+
+  media.play().then(() => {
+
+   setStatus("Playing online audio.");
+
+  }).catch(error => {
+
+   setStatus("Playback error: " + error.message);
+
+   cleanupMedia(entry);
+
+  });
+
+ }
+
+
+
+ function cleanupMedia(entry) {
+
+  try {
+
+   entry.media.pause();
+
+   entry.media.removeAttribute("src");
+
+   entry.media.load();
+
+   entry.source.disconnect();
+
+  } catch {}
+
+
+
+  activeMedia = activeMedia.filter(item => item !== entry);
+
+ }
+
+
+
+ function stopAllSounds() {
+
+  for (const item of activeSounds) {
+
+   try {
+
+    item.oscillator.stop();
+
+    item.oscillator.disconnect();
+
+    item.gain.disconnect();
+
+   } catch {}
+
+  }
+
+
+
+  activeSounds = [];
+
+
+
+  for (const entry of [...activeMedia]) {
+
+   cleanupMedia(entry);
+
+  }
+
+
+
+  disconnectYouTubeAudio();
+
+  setStatus("All sounds stopped.");
+
+ }
+
+
+
+ // =========================================================
+
+ // SOUNDBOARD RENDERING
+
+ // =========================================================
+
+
+
+ function renderSounds() {
+
+  const category = $("category").value;
+
+  const container = $("sounds");
+
+  container.innerHTML = "";
+
+
+
+  const sounds = category === "Custom"
+
+   ? customSounds
+
+   : library[category] || [];
+
+
+
+  if (!sounds.length) {
+
+   container.textContent = "No sounds in this category yet.";
+
+   return;
+
+  }
+
+
+
+  sounds.forEach((sound, index) => {
+
+   const button = document.createElement("button");
+
+   button.textContent = sound.name;
+
+   button.title = "Play " + sound.name;
+
+
+
+   button.addEventListener("click", () => {
+
+    if (sound.url) playOnlineAudio(sound.url);
+
+    else playTone(sound);
+
+   });
+
+
+
+   if (category === "Custom") {
+
+    button.addEventListener("contextmenu", event => {
+
+     event.preventDefault();
+
+
+
+     if (!confirm("Delete " + sound.name + "?")) return;
+
+
+
+     customSounds.splice(index, 1);
+
+     saveSettings();
+
+     renderSounds();
+
+    });
+
+
+
+    button.title += " (right-click to delete)";
+
+   }
+
+
+
+   container.appendChild(button);
+
+  });
+
+ }
+
+
+
+ // =========================================================
+
+ // CHAT TOOLS
+
+ // =========================================================
+
+
+
+ function findChatEditor() {
+
+  const editors = [
+
+   ...document.querySelectorAll(
+
+    'div[contenteditable="true"][role="textbox"]'
+
+   )
+
+  ].filter(element =>
+
+   !panel.contains(element) &&
+
+   element.getClientRects().length > 0
+
+  );
+
+
+
+  return editors.length === 1 ? editors[0] : null;
+
+ }
+
+
+
+ function stopChatBot(message) {
+
+  chatBotRunning = false;
+
+  clearTimeout(chatBotTimer);
+
+  chatBotTimer = null;
+
+  chatQueue = [];
+
+
+
+  const startButton = $("chat-bot-start");
+
+  const stopButton = $("chat-bot-stop");
+
+
+
+  if (startButton) startButton.disabled = false;
+
+  if (stopButton) stopButton.disabled = true;
+
+
+
+  $("chat-status").textContent = message;
+
+ }
+
+
+
+ function submitChatMessage(message) {
+
+  const editor = findChatEditor();
+
+
+
+  if (!editor) {
+
+   stopChatBot(
+
+    "Stopped: could not find exactly one visible chat editor."
+
+   );
+
+   return false;
+
+  }
+
+
+
+  editor.focus();
+
+  editor.textContent = message;
+
+
+
+  editor.dispatchEvent(new InputEvent("input", {
+
+   bubbles: true,
+
+   inputType: "insertText",
+
+   data: message
+
+  }));
+
+
+
+  editor.dispatchEvent(new KeyboardEvent("keydown", {
+
+   key: "Enter",
+
+   code: "Enter",
+
+   keyCode: 13,
+
+   which: 13,
+
+   bubbles: true,
+
+   cancelable: true
+
+  }));
+
+
+
+  editor.dispatchEvent(new KeyboardEvent("keyup", {
+
+   key: "Enter",
+
+   code: "Enter",
+
+   keyCode: 13,
+
+   which: 13,
+
+   bubbles: true,
+
+   cancelable: true
+
+  }));
+
+
+
+  return true;
+
+ }
+
+
+
+ function nextChatMessage() {
+
+  if (!chatBotRunning) return;
+
+
+
+  if (chatQueue.length === 0) {
+
+   stopChatBot(`Finished. Submitted ${chatSent} message(s).`);
+
+   return;
+
+  }
+
+
+
+  const message = chatQueue.shift();
+
+
+
+  if (!submitChatMessage(message)) return;
+
+
+
+  chatSent++;
+
+
+
+  $("chat-status").textContent =
+
+   `BOT RUNNING | Submitted: ${chatSent} | Remaining: ${chatQueue.length}`;
+
+
+
+  if (chatQueue.length > 0) {
+
+   chatBotTimer = setTimeout(nextChatMessage, 5);
+
+  } else {
+
+   stopChatBot(`Finished. Submitted ${chatSent} message(s).`);
+
+  }
+
+ }
+
+
+
+ function startChatBot() {
+
+  if (chatBotRunning) return;
+
+
+
+  const messages = $("chat-message").value
+
+   .split(/\r?\n/)
+
+   .map(message => message.trim())
+
+   .filter(Boolean);
+
+
+
+  if (!messages.length) {
+
+   $("chat-status").textContent = "Enter at least one message.";
+
+   return;
+
+  }
+
+
+
+  if (!findChatEditor()) {
+
+   $("chat-status").textContent =
+
+    "Kosmi chat editor not found or more than one editor is visible.";
+
+   return;
+
+  }
+
+
+
+  chatQueue = messages;
+
+  chatSent = 0;
+
+  chatBotRunning = true;
+
+
+
+  $("chat-bot-start").disabled = true;
+
+  $("chat-bot-stop").disabled = false;
+
+  $("chat-status").textContent = "Bot started...";
+
+
+
+  nextChatMessage();
+
+ }
+
+
+
+ function addChatBotControls() {
+
+  const existingRow = $("chat-fill").parentElement;
+
+  const controls = document.createElement("div");
+
+
+
+  controls.className = "row";
+
+  controls.style.marginTop = "10px";
+
+
+
+  const start = document.createElement("button");
+
+  start.id = "koe-chat-bot-start";
+
+  start.className = "primary";
+
+  start.textContent = "BOT START";
+
+  start.style.flex = "1";
+
+
+
+  const stop = document.createElement("button");
+
+  stop.id = "koe-chat-bot-stop";
+
+  stop.className = "danger";
+
+  stop.textContent = "BOT STOP";
+
+  stop.style.flex = "1";
+
+  stop.disabled = true;
+
+
+
+  controls.append(start, stop);
+
+  existingRow.after(controls);
+
+
+
+  start.addEventListener("click", startChatBot);
+
+
+
+  stop.addEventListener("click", () => {
+
+   stopChatBot("Bot stopped manually.");
+
+  });
+
+
+
+  $("chat-message").placeholder =
+
+   "Write messages, one per line...";
+
+ }
+
+
+
+ // =========================================================
+
+ // MENU CONTROLS
+
+ // =========================================================
+
+ function closeMenu() {
+
+  stopChatBot("Bot stopped because the menu was closed.");
+
+  window.speechSynthesis?.cancel();
+
+
+
+  restoreMic().finally(() => {
+
+   if (typeof window.OEP_TransceiverRestore === "function") {
+
+    window.OEP_TransceiverRestore();
+
+   }
+
+
+
+   panel.remove();
+
+   delete window.KOSMI_OEP;
+
+  });
+
+ }
+
+
+
+ function setupDrag() {
+
+  const header = $("drag");
+
+  let dragging = false;
+
+  let offsetX = 0;
+
+  let offsetY = 0;
+
+
+
+  header.addEventListener("mousedown", event => {
+
+   if (event.target.closest("button")) return;
+
+
+
+   dragging = true;
+
+
+
+   const rect = panel.getBoundingClientRect();
+
+   offsetX = event.clientX - rect.left;
+
+   offsetY = event.clientY - rect.top;
+
+  });
+
+
+
+  document.addEventListener("mousemove", event => {
+
+   if (!dragging) return;
+
+
+
+   panel.style.left = Math.max(
+
+    0,
+
+    event.clientX - offsetX
+
+   ) + "px";
+
+
+
+   panel.style.top = Math.max(
+
+    0,
+
+    event.clientY - offsetY
+
+   ) + "px";
+
+  });
+
+
+
+  document.addEventListener("mouseup", () => {
+
+   dragging = false;
+
+  });
+
+ }
+
+
+
+ // =========================================================
+
+ // SETTINGS
+
+ // =========================================================
+
+
+
+ function loadSettings() {
+
+  if (settings.master !== undefined) {
+
+   $("master").value = settings.master;
+
+  }
+
+
+
+  if (settings.mic !== undefined) {
+
+   $("mic").value = settings.mic;
+
+  }
+
+
+
+  if (settings.clean !== undefined) {
+
+   $("clean").checked = settings.clean;
+
+  }
+
+
+
+  if (settings.gate !== undefined) {
+
+   $("gate").value = settings.gate;
+
+  }
+
+
+
+  $("master-label").textContent = $("master").value + "%";
+
+  $("mic-label").textContent = $("mic").value + "%";
+
+  $("gate-label").textContent = $("gate").value;
+
+ }
+
+
+
+ // =========================================================
+
+ // EVENT LISTENERS
+
+ // =========================================================
+
+
+
+ $("enable").addEventListener("click", initializeMixer);
+
+ $("youtube-open").addEventListener("click", openYouTube);
+
+ $("youtube-connect").addEventListener("click", connectYouTubeAudio);
+
+ $("youtube-disconnect").addEventListener(
+
+  "click",
+
+  disconnectYouTubeAudio
+
+ );
+
+
+
+ $("category").addEventListener("change", renderSounds);
+
+
+
+ $("add").addEventListener("click", () => {
+
+  const name = $("name").value.trim();
+
+  const url = $("url").value.trim();
+
+
+
+  if (!name) {
+
+   setStatus("Enter a name for the custom sound.");
+
+   return;
+
+  }
+
+
+
+  if (url && !/^https?:\/\//i.test(url)) {
+
+   setStatus("Enter a valid HTTP or HTTPS URL.");
+
+   return;
+
+  }
+
+
+
+  const sound = {
+
+   name,
+
+   url: url || null,
+
+   frequency: Number($("frequency").value) || 440,
+
+   endFrequency: Number($("end-frequency").value) || 440,
+
+   duration: Number($("duration").value) || 0.5,
+
+   type: $("waveform").value
+
+  };
+
+
+
+  const category = $("custom-category").value;
+
+
+
+  if (category === "Custom") {
+
+   customSounds.push(sound);
+
+  } else {
+
+   customSounds.push({ ...sound, category });
+
+  }
+
+
+
+  $("category").value = "Custom";
+
+  saveSettings();
+
+  renderSounds();
+
+
+
+  $("name").value = "";
+
+  $("url").value = "";
+
+
+
+  setStatus("Custom sound added.");
+
+ });
+
+
+
+ $("pause").addEventListener("click", () => {
+
+  activeMedia.forEach(entry => entry.media.pause());
+
+  setStatus("Online audio paused.");
+
+ });
+
+
+
+ $("resume").addEventListener("click", () => {
+
+  activeMedia.forEach(entry => {
+
+   entry.media.play().catch(error => {
+
+    setStatus("Playback error: " + error.message);
+
+   });
+
+  });
+
+
+
+  setStatus("Resuming online audio.");
+
+ });
+
+
+
+ $("stop").addEventListener("click", stopAllSounds);
+
+ $("restore").addEventListener("click", restoreMic);
+
+ $("save").addEventListener("click", saveSettings);
+
+
+
+ $("master").addEventListener("input", () => {
+
+  $("master-label").textContent = $("master").value + "%";
+
+
+
+  if (masterGain && audioContext) {
+
+   masterGain.gain.setTargetAtTime(
+
+    Number($("master").value) / 100,
+
+    audioContext.currentTime,
+
+    0.02
+
+   );
+
+  }
+
+ });
+
+
+
+ $("mic").addEventListener("input", () => {
+
+  $("mic-label").textContent = $("mic").value + "%";
+
+
+
+  if (micGain && audioContext) {
+
+   micGain.gain.setTargetAtTime(
+
+    Number($("mic").value) / 100,
+
+    audioContext.currentTime,
+
+    0.02
+
+   );
+
+  }
+
+ });
+
+
+
+ $("gate").addEventListener("input", () => {
+
+  $("gate-label").textContent = $("gate").value;
+
+ });
+
+
+
+ $("clean").addEventListener("change", () => {
+
+  if (gateGain && audioContext && !$("clean").checked) {
+
+   gateGain.gain.setTargetAtTime(
+
+    1,
+
+    audioContext.currentTime,
+
+    0.02
+
+   );
+
+  }
+
+ });
+
+
+
+ $("chat-preview").addEventListener("click", () => {
+
+  const message = $("chat-message").value.trim();
+
+  const preview = $("chat-preview-box");
+
+
+
+  if (!message) {
+
+   $("chat-status").textContent = "Enter a message first.";
+
+   preview.style.display = "none";
+
+   return;
+
+  }
+
+
+
+  preview.textContent = message;
+
+  preview.style.display = "block";
+
+  $("chat-status").textContent = "Preview ready.";
+
+ });
+
+
+
+ $("chat-fill").addEventListener("click", () => {
+
+  const message = $("chat-message").value.trim();
+
+  const editor = findChatEditor();
+
+
+
+  if (!message) {
+
+   $("chat-status").textContent = "Enter a message first.";
+
+   return;
+
+  }
+
+
+
+  if (!editor) {
+
+   $("chat-status").textContent =
+
+    "Could not find exactly one visible chat editor.";
+
+   return;
+
+  }
+
+
+
+  editor.focus();
+
+  editor.textContent = message;
+
+
+
+  editor.dispatchEvent(new InputEvent("input", {
+
+   bubbles: true,
+
+   inputType: "insertText",
+
+   data: message
+
+  }));
+
+
+
+  $("chat-status").textContent =
+
+   "Message placed in the chat box. Press Enter to submit it.";
+
+ });
+
+
+
+ $("speak").addEventListener("click", () => {
+
+  const text = $("tts").value.trim();
+
+
+
+  if (!text) {
+
+   setStatus("Enter some text to speak.");
+
+   return;
+
+  }
+
+
+
+  if (!("speechSynthesis" in window)) {
+
+   setStatus("Text-to-speech is not supported in this browser.");
+
+   return;
+
+  }
+
+
+
+  window.speechSynthesis.cancel();
+
+
+
+  const utterance = new SpeechSynthesisUtterance(text);
+
+
+
+  utterance.onstart = () => setStatus("Speaking...");
+
+  utterance.onend = () => setStatus("Speech finished.");
+
+
+
+  utterance.onerror = event => {
+
+   setStatus("Speech error: " + event.error);
+
+  };
+
+
+
+  window.speechSynthesis.speak(utterance);
+
+ });
+
+
+
+ $("minimize").addEventListener("click", () => {
+
+  minimized = !minimized;
+
+
+
+  $("content").style.display = minimized ? "none" : "block";
+
+  $("minimize").textContent = minimized ? "+" : "−";
+
+ });
+
+
+
+ $("close").addEventListener("click", closeMenu);
+
+
+
+ loadSettings();
+
+ renderSounds();
+
+ addChatBotControls();
+
+ setupDrag();
+
+
+
+ window.KOSMI_OEP = {
+
+  panel,
+
+  restoreMic,
+
+  stopAllSounds,
+
+  startChatBot: () => $("chat-bot-start").click(),
+
+  stopChatBot: () => $("chat-bot-stop").click()
+
+ };
+
+
+
+ console.log("KOSMI OEP MOD MENU loaded.");
+
+})();
